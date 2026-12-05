@@ -159,7 +159,7 @@ def send_email_notification(
         resend.api_key = settings.resend_api_key
         result = resend.Emails.send(
             {
-                "from": settings.email_from or settings.acs_sender_email,
+                "from": settings.email_from,
                 "to": settings.recipients,
                 "subject": subject,
                 "html": html_body,

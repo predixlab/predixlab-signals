@@ -106,12 +106,10 @@ and exclusion semantics.
 | `ALPHARANK_TOP_N` | `15` | Number of deterministic AlphaRank rows per latest session |
 | `JOBS_COLLECTION` | `jobs` | Job-status collection |
 | `RESEND_API_KEY` | unset | Resend API key; required to enable email |
-| `EMAIL_FROM` | unset | Sender verified in Resend; falls back to `ACS_SENDER_EMAIL` when empty |
-| `ACS_SENDER_EMAIL` | unset | Legacy sender setting used only as the `EMAIL_FROM` fallback; must be verified in Resend |
-| `ACS_TO_EMAILS` | unset | Comma-separated recipients |
-| `ACS_CONNECTION_STRING` | unset | Deprecated and unused; no longer required for email |
+| `EMAIL_FROM` | unset | Sender verified in Resend |
+| `EMAIL_TO` | unset | Comma-separated recipients |
 
-Email is enabled only when `RESEND_API_KEY`, a sender (`EMAIL_FROM` or fallback `ACS_SENDER_EMAIL`), and at least one recipient in `ACS_TO_EMAILS` are configured. Notifications use Resend, not ACS; `ACS_CONNECTION_STRING` does not gate or participate in sending. Inject database credentials and the Resend API key with a secret manager.
+Email is enabled only when `RESEND_API_KEY`, `EMAIL_FROM`, and at least one recipient in `EMAIL_TO` are configured. Inject database credentials and the Resend API key with a secret manager.
 
 ## Command overview
 

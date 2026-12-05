@@ -138,10 +138,7 @@ class Settings:
     # -- notifications -----------------------------------------------------
     resend_api_key: str = field(default_factory=lambda: _env("RESEND_API_KEY"))
     email_from: str = field(default_factory=lambda: _env("EMAIL_FROM"))
-    #: Deprecated compatibility field; unused by the Resend notification path.
-    acs_connection_string: str = field(default_factory=lambda: _env("ACS_CONNECTION_STRING"))
-    acs_sender_email: str = field(default_factory=lambda: _env("ACS_SENDER_EMAIL"))
-    acs_to_emails: str = field(default_factory=lambda: _env("ACS_TO_EMAILS"))
+    email_to: str = field(default_factory=lambda: _env("EMAIL_TO"))
 
     # -- pipeline ----------------------------------------------------------
     market: str = field(default_factory=lambda: _env("PIVOT_MARKET", "us").lower())
@@ -172,13 +169,13 @@ class Settings:
 
     @property
     def recipients(self) -> list[str]:
-        return [e.strip() for e in self.acs_to_emails.split(",") if e.strip()]
+        return [e.strip() for e in self.email_to.split(",") if e.strip()]
 
     @property
     def email_configured(self) -> bool:
         return bool(
             self.resend_api_key
-            and (self.email_from or self.acs_sender_email)
+            and self.email_from
             and self.recipients
         )
 

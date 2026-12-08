@@ -25,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
 
-RUN pip install uv==0.13.1 \
+RUN pip install uv==0.13.13 \
     && uv sync --frozen --no-dev --extra job
 
 COPY . .

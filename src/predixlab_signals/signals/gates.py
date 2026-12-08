@@ -77,4 +77,5 @@ def add_gate_percentiles(frame: pd.DataFrame, cfg: "TurningPointConfig") -> None
                 ).rank(pct=True)
             )
 
-    frame.drop(columns=["_trend_bucket"], errors="ignore", inplace=True)
+    if "_trend_bucket" in frame.columns:
+        del frame["_trend_bucket"]

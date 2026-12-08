@@ -35,7 +35,7 @@ Preserve causal features, historical membership, walk-forward isolation, and the
 
 ## Pull requests
 
-CI uses Python 3.12 and uv 0.13.1 with frozen `dev` and `job` extras on main
+CI uses Python 3.12 and uv 0.13.13 with frozen `dev` and `job` extras on main
 pushes, pull requests, and manual dispatches. Image publication depends on a
 successful test job. Container builds must copy all referenced package metadata,
 including `LICENSE`, before `uv sync`.

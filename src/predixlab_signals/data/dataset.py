@@ -170,6 +170,7 @@ def build_inference_dataset(
         data_root=data_root,
         paths=paths,
         on_read_error=validator.record_read_error if validator is not None else None,
+        on_short_history=validator.record_short_history if validator is not None else None,
     )
     if panel.empty and validator is None:
         return pd.DataFrame()

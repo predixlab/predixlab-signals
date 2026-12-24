@@ -104,6 +104,26 @@ def test_entirely_absent_symbols_still_count_as_missing():
     assert error.value.report["missing_symbols"] == SYMBOLS[:2]
 
 
+def test_healthy_short_history_cannot_dilute_the_bad_data_ratio():
+    validator = _validator()
+    panel = _panel()
+    for symbol in SYMBOLS[:2]:
+        frame = panel[panel["symbol"] == symbol].drop(columns=["symbol", "is_member"])
+        validator.record_short_history(symbol, frame.set_index("date"))
+    panel = panel[~panel["symbol"].isin(SYMBOLS[:2])]
+    panel = panel[~((panel["date"] == TARGET) & (panel["symbol"] == SYMBOLS[2]))]
+
+    with pytest.raises(DataQualityError) as error:
+        validator.validate_panel(panel, _benchmark())
+
+    report = error.value.report
+    assert report["expected_symbols"] == 20
+    assert report["validation_symbols"] == 18
+    assert report["short_history_symbols"] == SYMBOLS[:2]
+    assert report["missing_symbols"] == SYMBOLS[2:3]
+    assert report["bad_ratio"] == pytest.approx(1 / 18)
+
+
 @pytest.mark.parametrize("count", [2, 20])
 def test_repeated_ohlcv_blocks_the_session(count):
     panel = _repeat_bars(_panel(), SYMBOLS[:count])

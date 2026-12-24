@@ -11,6 +11,7 @@ import pytest
 
 from predixlab_signals.config import Paths
 from predixlab_signals.data import dataset
+from predixlab_signals.data_quality import DataQualityError
 from predixlab_signals.jobs import daily
 from predixlab_signals.settings import Settings
 
@@ -71,6 +72,10 @@ def _damage(paths: Paths, symbols: list[str], kind: str) -> None:
             ].to_numpy()
         elif kind == "invalid":
             frame.loc[frame["date"] == TARGET, "open"] = 0.0
+        elif kind == "invalid_range":
+            frame.loc[frame["date"] == TARGET, "high"] = 1.0
+        elif kind == "invalid_volume":
+            frame.loc[frame["date"] == TARGET, "volume"] = 0.0
         elif kind == "nonnumeric":
             frame["close"] = frame["close"].astype(object)
             frame.loc[frame["date"] == TARGET, "close"] = "not-a-price"
@@ -175,6 +180,138 @@ def _run(
         campaign_publisher=lambda *args: calls.append("campaign"),
     )
     return run, calls, statuses, model_inputs
+
+
+def _limit_history(paths: Paths, symbols: list[str], sessions: int = 23) -> None:
+    for symbol in symbols:
+        path = paths.normalized_dir("us") / f"{symbol}.csv"
+        pd.read_csv(path).tail(sessions).to_csv(path, index=False)
+
+
+@pytest.mark.parametrize("missing_count", [0, 1, 2, 20])
+def test_short_history_is_not_bad_data_and_never_reaches_scoring(
+    collector_paths, monkeypatch, missing_count
+):
+    histories = {
+        "ANT": 23, "FDXF": 146, "HONA": 133, "MDLN": 255,
+        "Q": 291, "SPCX": 134, "VYLR": 58, "EXTRA": 421,
+    }
+    source = pd.read_csv(collector_paths.normalized_dir("us") / f"{SYMBOLS[0]}.csv")
+    for symbol, sessions in histories.items():
+        source.tail(sessions).assign(symbol=symbol).to_csv(
+            collector_paths.normalized_dir("us") / f"{symbol}.csv", index=False
+        )
+    membership = collector_paths.instruments_path("us")
+    membership.write_text(
+        membership.read_text()
+        + "".join(f"\n{symbol}\t2020-01-01\t2099-12-31" for symbol in histories)
+    )
+    _damage(collector_paths, SYMBOLS[:missing_count], "missing")
+
+    run, calls, statuses, inputs = _run(collector_paths, monkeypatch)
+
+    report = run.data_validation
+    assert report["expected_symbols"] == 28
+    assert report["validation_symbols"] == 21
+    assert report["short_history_symbols"] == sorted(set(histories) - {"EXTRA"})
+    assert report["short_history_count"] == 7
+    assert report["missing_symbols"] == SYMBOLS[:missing_count]
+    assert report["bad_symbols"] == missing_count
+    assert report["bad_ratio"] == pytest.approx(missing_count / 21)
+    assert report["unusable_symbols"] == []
+    assert statuses[0]["results"]["data_validation"] == report
+    if missing_count > 1:
+        assert run.status == daily.STATUS_FAILED
+        assert not inputs
+        assert not collector_paths.artifacts.exists()
+        return
+
+    assert run.status == daily.STATUS_SUCCESS, run.error
+    assert run.symbols_scored == run.alpha_symbols_scored == 21 - missing_count
+    expected = (set(SYMBOLS) - set(SYMBOLS[:missing_count])) | {"EXTRA"}
+    for model_input in inputs:
+        assert set(model_input.loc[model_input["date"] == TARGET, "symbol"]) == expected
+        assert not set(report["short_history_symbols"]) & set(model_input["symbol"])
+    for artifact in (run.artifact, run.alpha_artifact):
+        assert set(pd.read_csv(artifact)["symbol"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("missing", "missing_symbols"),
+        ("missing_file", "missing_symbols"),
+        ("missing_previous", "missing_previous_symbols"),
+        ("unchanged", "unchanged_symbols"),
+        ("invalid", "missing_symbols"),
+        ("nonnumeric", "missing_symbols"),
+        ("invalid_range", "invalid_symbols"),
+        ("invalid_volume", "invalid_symbols"),
+        ("schema", "read_errors"),
+        ("unreadable", "read_errors"),
+        ("duplicate", "invalid_symbols"),
+        ("duplicate_identical", "invalid_symbols"),
+        ("duplicate_invalid", "invalid_symbols"),
+        ("duplicate_previous", "missing_previous_symbols"),
+    ],
+)
+def test_short_history_must_pass_all_raw_checks_before_exemption(
+    collector_paths, monkeypatch, kind, reason
+):
+    _limit_history(collector_paths, SYMBOLS[:2])
+    _damage(collector_paths, SYMBOLS[:2], kind)
+    monkeypatch.setattr(
+        dataset, "build_features",
+        lambda *args, **kwargs: pytest.fail("bad short-history inputs must not reach features"),
+    )
+
+    with pytest.raises(DataQualityError) as error:
+        dataset.build_inference_dataset(paths=collector_paths, validation_date=TARGET)
+
+    report = error.value.report
+    assert report["short_history_symbols"] == []
+    assert report["validation_symbols"] == 20
+    assert report["bad_symbols"] == 2
+    assert sorted(report[reason]) == SYMBOLS[:2]
+
+
+def test_one_session_history_does_not_skip_previous_session_check(collector_paths):
+    _limit_history(collector_paths, SYMBOLS[:2], sessions=1)
+
+    with pytest.raises(DataQualityError) as error:
+        dataset.build_inference_dataset(paths=collector_paths, validation_date=TARGET)
+
+    assert error.value.report["short_history_symbols"] == []
+    assert error.value.report["missing_previous_symbols"] == SYMBOLS[:2]
+
+
+def test_entirely_short_history_universe_fails_closed(collector_paths):
+    _limit_history(collector_paths, SYMBOLS)
+
+    with pytest.raises(DataQualityError, match="No constituents have sufficient price history") as error:
+        dataset.build_inference_dataset(paths=collector_paths, validation_date=TARGET)
+
+    assert error.value.report["short_history_count"] == 20
+    assert error.value.report["validation_symbols"] == 0
+    assert error.value.report["bad_ratio"] is None
+
+
+@pytest.mark.parametrize("min_history", [0, 1, 400])
+def test_short_history_detection_uses_loaded_length_and_min_history(
+    collector_paths, min_history
+):
+    _limit_history(collector_paths, SYMBOLS[:1])
+
+    data = dataset.build_inference_dataset(
+        paths=collector_paths, validation_date=TARGET,
+        history_sessions=400, min_history=min_history,
+    )
+
+    report = data.attrs["data_validation"]
+    assert report["short_history_symbols"] == (SYMBOLS[:1] if min_history == 400 else [])
+    assert report["unusable_symbols"] == ([] if min_history == 400 else SYMBOLS[:1])
+    assert report["bad_symbols"] == (0 if min_history == 400 else 1)
+    assert set(data.loc[data["date"] == TARGET, "symbol"]) == set(SYMBOLS[1:])
 
 
 def test_mixed_optional_factor_files_remain_usable(collector_paths, monkeypatch):

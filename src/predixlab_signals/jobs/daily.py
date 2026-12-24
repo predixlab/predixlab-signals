@@ -603,7 +603,9 @@ def run_daily(
             quality = run.data_validation
             _log(
                 f"Data validation passed for {target}: "
-                f"{quality['valid_symbols']}/{quality['expected_symbols']} valid constituents; "
+                f"{quality['valid_symbols']}/{quality['validation_symbols']} valid constituents; "
+                f"short_history={quality['short_history_count']} "
+                f"{quality['short_history_symbols']}; "
                 f"excluded={quality['excluded_symbols']}",
                 "warning" if quality["bad_symbols"] or quality["read_errors"] else "info",
             )

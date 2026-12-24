@@ -93,6 +93,7 @@ def load_panel(
     paths: Paths = PATHS,
     history_sessions: int | None = None,
     on_read_error: Callable[[str, Exception], None] | None = None,
+    on_short_history: Callable[[str, pd.DataFrame], None] | None = None,
 ) -> pd.DataFrame:
     """Load a long-format panel of adjusted OHLCV bars.
 
@@ -120,6 +121,9 @@ def load_panel(
     ``history_sessions`` bounds each symbol before feature construction. It is
     intended for live inference; research callers leave it unset so rolling
     features can warm on the complete history.
+
+    ``on_short_history`` receives readable, nonempty frames dropped by
+    ``min_history`` so daily validation can check them without scoring them.
 
     Returns a frame sorted by ``(symbol, date)`` with a ``RangeIndex``.
     """
@@ -168,9 +172,11 @@ def load_panel(
             if missing:
                 on_read_error(symbol, DataContractError(f"Missing OHLCV columns: {missing}"))
                 continue
-        frame = frame.reset_index()
         if len(frame) < min_history:
+            if on_short_history is not None:
+                on_short_history(symbol, frame)
             continue
+        frame = frame.reset_index()
         if membership is not None:
             member = membership_mask(symbol, frame["date"], membership)
             if not member.any():

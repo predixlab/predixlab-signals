@@ -61,7 +61,8 @@ class DailyDataValidator:
     """Validate raw bars, then confirm usable coverage after feature warm-up.
 
     The denominator comes from target-date membership, never from the files or
-    rows that happened to arrive. All rejection reasons share one error budget.
+    rows that happened to arrive, less verified healthy short-history names.
+    All rejection reasons share one error budget.
     """
 
     def __init__(
@@ -85,6 +86,8 @@ class DailyDataValidator:
         self.unchanged: set[str] = set()
         self.missing_previous: set[str] = set()
         self.unusable: set[str] = set()
+        self.short_history: set[str] = set()
+        self._short_history_frames: dict[str, pd.DataFrame] = {}
         self.read_errors: dict[str, str] = {}
         self.benchmark = BENCHMARKS.get(self.market, "^GSPC")
         self.benchmark_error: str | None = None
@@ -125,6 +128,7 @@ class DailyDataValidator:
     @property
     def report(self) -> dict[str, Any]:
         expected = len(self.expected)
+        validation = expected - len(self.short_history)
         bad = len(self.bad_symbols)
         return {
             "status": self.status,
@@ -132,16 +136,19 @@ class DailyDataValidator:
             "date": str(self.target.date()),
             "previous_date": str(self.previous.date()) if self.previous is not None else None,
             "expected_symbols": expected,
+            "validation_symbols": validation,
             "present_symbols": len(self.present),
-            "valid_symbols": expected - bad,
+            "valid_symbols": validation - bad,
             "bad_symbols": bad,
-            "bad_ratio": bad / expected if expected else None,
+            "bad_ratio": bad / validation if validation else None,
             "max_bad_ratio": self.max_bad_ratio,
             "missing_symbols": sorted(self.missing),
             "invalid_symbols": sorted(self.invalid),
             "unchanged_symbols": sorted(self.unchanged),
             "missing_previous_symbols": sorted(self.missing_previous),
             "unusable_symbols": sorted(self.unusable),
+            "short_history_symbols": sorted(self.short_history),
+            "short_history_count": len(self.short_history),
             "excluded_symbols": sorted(self.bad_symbols),
             "read_errors": dict(self.read_errors),
             "benchmark": self.benchmark,
@@ -160,9 +167,15 @@ class DailyDataValidator:
         self.read_errors[symbol] = str(error)
         logging.getLogger(__name__).warning("Excluding unreadable %s data: %s", symbol, error)
 
+    def record_short_history(self, symbol: str, frame: pd.DataFrame) -> None:
+        """Retain dropped bars for raw validation only, never feature construction."""
+        self._short_history_frames[symbol] = frame.reset_index().assign(symbol=symbol)
+
     def _enforce(self) -> None:
         bad = len(self.bad_symbols)
-        expected = len(self.expected)
+        expected = len(self.expected - self.short_history)
+        if not expected:
+            self._fail("No constituents have sufficient price history for daily inference")
         reasons = []
         if bad / expected > self.max_bad_ratio:
             reasons.append(
@@ -203,13 +216,23 @@ class DailyDataValidator:
         """Reject a broken session before any feature or prediction calculation."""
         if not {"symbol", "date"} <= set(panel.columns):
             self._fail("Price panel is missing symbol/date columns")
-        current = panel[panel["date"] == self.target]
-        previous = panel[panel["date"] == self.previous]
+        validation_panel = (
+            pd.concat([panel, *self._short_history_frames.values()], ignore_index=True)
+            if self._short_history_frames else panel
+        )
+        current = validation_panel[validation_panel["date"] == self.target]
+        previous = validation_panel[validation_panel["date"] == self.previous]
         self.present = set(current["symbol"]) & self.expected
         self.missing = self.expected - self.present
         duplicate_symbols = set(current.loc[current["symbol"].duplicated(False), "symbol"])
         duplicate_previous = set(previous.loc[previous["symbol"].duplicated(False), "symbol"])
-        duplicate_dates = panel.attrs.get("duplicate_dates_by_symbol", {})
+        duplicate_dates = {
+            **panel.attrs.get("duplicate_dates_by_symbol", {}),
+            **{
+                symbol: frame.attrs.get("duplicate_dates", ())
+                for symbol, frame in self._short_history_frames.items()
+            },
+        }
         duplicate_symbols.update(
             symbol for symbol, dates in duplicate_dates.items() if self.target in dates
         )
@@ -235,6 +258,9 @@ class DailyDataValidator:
             set(current.index[_unchanged_bars(current, previous)])
             & (candidates - self.missing_previous)
         )
+        self.short_history = (
+            set(self._short_history_frames) & self.expected
+        ) - self.bad_symbols
         self.benchmark_error = self._check_benchmark(benchmark)
         self._enforce()
         # Keep historical bars for temporal-rule warm-up, but never let rejected
@@ -254,7 +280,7 @@ class DailyDataValidator:
             valid &= np.isfinite(features.to_numpy(dtype=float)).all(axis=1)
         valid &= ~current["symbol"].duplicated(keep=False)
         usable = set(current.loc[valid, "symbol"])
-        self.unusable = self.expected - self.bad_symbols - usable
+        self.unusable = self.expected - self.short_history - self.bad_symbols - usable
         self._enforce()
         self.status = "passed"
         return data[

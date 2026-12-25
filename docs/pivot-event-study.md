@@ -83,3 +83,36 @@ dates, tail risk and results without another Pivot event within three sessions
 spread in the last fold and at least one earlier check for further study.
 Overlapping horizons, correlated symbols, data revisions and missing exits
 limit inference. These are event outcomes, not executable portfolio returns.
+
+## Follow-up after the first comparison
+
+These diagnostics do not change the three hypotheses, thresholds, fitting
+periods or outcomes above. **This is not another blind test.**
+
+- For logistic reselection, freeze the one-to-one matches and count newly
+  covered and lost `(symbol, pivot session)` keys. Resample the same
+  non-overlapping 20-session blocks (retain the shorter last block) for
+  both rules, keeping each day's entire cross-section. Recompute precision
+  by signal date and recall by extreme date in 5,000 paired draws (seed 7).
+  The 2.5th and 97.5th percentiles of the differences describe date-cluster
+  sensitivity, not uncertainty in refitting, universe selection or prior tuning.
+- One new use case: `RANGE_SURGE` warns about movement in **either** direction.
+  Compare the existing OOS `exp_amplitude_pct` to plain Wilder 14-session
+  `atr_pct`. For each measure independently require a strict break above
+  its own previous 120-session 90th percentile and no such break in the
+  preceding ten sessions. Use uninterrupted scored history, including prior
+  folds, and no refit. The first possible alert is observation 131.
+- The next ten sessions' high-low span divided by today's close must reach
+  **both** 10% and 1.5 times the median of the past 120 completed ten-bar
+  spans (each relative to the preceding close). Report the absolute hurdle
+  separately. Discard incomplete outcomes at gaps and fold ends. No trade
+  or direction is implied.
+- Report coverage and hits for both rules and separately count alerts with
+  no overlapping forecast from the other rule (within nine sessions either
+  way, retrospective only). For a like-risk comparison exclude same-day
+  common alerts. Within a date pair model-only and ATR-only alerts in
+  ascending current ATR percentage, breaking ties by symbol. Pair when
+  the higher ATR is at most 1.10 times the lower; otherwise advance the
+  lower. Do not reuse names or substitute for censored pairs. Require a
+  higher matched joint hit rate on at least 30 paired dates in the last
+  period and one earlier period to warrant further investigation.

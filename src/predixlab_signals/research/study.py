@@ -56,28 +56,66 @@ def turn_support(f: pd.DataFrame, panel: pd.DataFrame) -> pd.Series:
     ).eq(width)
 
 
-def match_delays(calls: np.ndarray, turns: np.ndarray) -> list[int]:
+def match_delays(calls: np.ndarray, turns: np.ndarray) -> np.ndarray:
     """Maximum-cardinality ordered match of two sorted session lists for one side."""
-    delays = []
+    delays = np.full(len(calls), np.nan)
     j = 0
-    for call in calls:
+    for i, call in enumerate(calls):
         while j < len(turns) and turns[j] < call - TOLERANCE:
             j += 1
         if j < len(turns) and turns[j] <= call + TOLERANCE:
-            delays.append(int(call - turns[j]))
+            delays[i] = call - turns[j]
             j += 1
     return delays
 
 
-def _turn_metrics(block: pd.DataFrame, variant: str) -> dict:
+def _matched_calls(block: pd.DataFrame, variant: str) -> pd.Series:
+    delays = pd.Series(np.nan, index=block.index)
+    relevant = block[block[variant] | block["extreme"]]
+    for _, group in relevant.groupby("symbol", sort=False):
+        calls = group.loc[group[variant], "session"]
+        delays.loc[calls.index] = match_delays(
+            calls.to_numpy(),
+            group.loc[group["extreme"], "session"].to_numpy(),
+        )
+    return delays.dropna()
+
+
+def paired_sensitivity(
+    block: pd.DataFrame, matches: dict[str, pd.Series], sessions: pd.Index
+) -> dict:
+    """Resample the same full cross-sections for both rules; do not rematch duplicates."""
+    daily = block.groupby("session")[["baseline", "reselect", "extreme"]].sum()
+    daily = daily.reindex(sessions, fill_value=0)
+    covered = {}
+    for name in ("baseline", "reselect"):
+        delays = matches[name]
+        calls = block.loc[delays.index, "session"]
+        pivots = calls - delays.astype(int)
+        covered[name] = pd.MultiIndex.from_arrays([block.loc[calls.index, "symbol"], pivots])
+        # Credit precision to the signal day and recall to the real extreme's day.
+        daily[f"{name}_hits"] = calls.value_counts().reindex(sessions, fill_value=0)
+        daily[f"{name}_covered"] = pivots.value_counts().reindex(sessions, fill_value=0)
+
+    blocks = daily.groupby(np.arange(len(daily)) // 20).sum()
+    draws = np.random.default_rng(7).integers(len(blocks), size=(5000, len(blocks)))
+    sampled = pd.DataFrame(blocks.to_numpy()[draws].sum(axis=1), columns=blocks.columns)
+    valid = sampled[["baseline", "reselect", "extreme"]].gt(0).all(axis=1)
+    sample = sampled[valid]
+    precision = sample["reselect_hits"] / sample["reselect"] - sample["baseline_hits"] / sample["baseline"]
+    recall = (sample["reselect_covered"] - sample["baseline_covered"]) / sample["extreme"]
+    return {
+        "newly_covered": len(covered["reselect"].difference(covered["baseline"])),
+        "lost_coverage": len(covered["baseline"].difference(covered["reselect"])),
+        "blocks": len(blocks), "valid_draws": len(sample),
+        "precision_delta_95": precision.quantile([0.025, 0.975]).tolist() if len(sample) else None,
+        "recall_delta_95": recall.quantile([0.025, 0.975]).tolist() if len(sample) else None,
+    }
+
+
+def _turn_metrics(block: pd.DataFrame, variant: str, delays: pd.Series) -> dict:
     selected = block[variant]
     n, pivots = int(selected.sum()), int(block["extreme"].sum())
-    delays = []
-    for _, group in block[selected | block["extreme"]].groupby("symbol", sort=False):
-        delays.extend(match_delays(
-            group.loc[group[variant], "session"].to_numpy(),
-            group.loc[group["extreme"], "session"].to_numpy(),
-        ))
     hits = len(delays)
     return {
         "calls": n, "pivots": pivots, "hits": hits, "unmatched": n - hits,
@@ -87,7 +125,7 @@ def _turn_metrics(block: pd.DataFrame, variant: str) -> dict:
         "precision": hits / n if n else None, "recall": hits / pivots if pivots else None,
         "delay": float(np.mean(delays)) if hits else None,
         "absolute_delay": float(np.mean(np.abs(delays))) if hits else None,
-        "delay_counts": [delays.count(i) for i in range(-TOLERANCE, TOLERANCE + 1)],
+        "delay_counts": [int(delays.eq(i).sum()) for i in range(-TOLERANCE, TOLERANCE + 1)],
     }
 
 
@@ -101,7 +139,7 @@ def _probability(y: pd.Series, p: pd.Series) -> dict:
 
 def study_turns(panel: pd.DataFrame, f: pd.DataFrame, event: str, reference: str) -> dict:
     support = turn_support(f, panel)
-    block = panel[["symbol", "session", "fold"]].copy()
+    block = panel[["symbol", "session"]].copy()
     block["extreme"] = support & panel["truth"].eq(-1 if event == BUY_TURN else 1)
     block["near"] = _near(block["extreme"], f["run"])
     block["baseline"] = panel["event"].eq(event)
@@ -120,13 +158,16 @@ def study_turns(panel: pd.DataFrame, f: pd.DataFrame, event: str, reference: str
     for fold in CHECK_FOLDS:
         current = panel["fold"].eq(fold)
         scoped = block[current & support]
+        sessions = pd.Index(panel.loc[current, "session"].unique()).sort_values()
+        matches = {name: _matched_calls(scoped, name) for name in variants}
         y = block.loc[current & pool & support, "near"]
         report["checks"][fold] = {
             "eligible_rows": len(scoped),
             "excluded_confirmations": int((current & ~support & block["baseline"]).sum()),
             "model": _probability(y, flags.loc[y.index, "probability"]),
             "status_only": _probability(y, flags.loc[y.index, "status_rate"]),
-            **{name: _turn_metrics(scoped, name) for name in variants},
+            "reselect_paired": paired_sensitivity(scoped, matches, sessions),
+            **{name: _turn_metrics(scoped, name, matches[name]) for name in variants},
         }
     return report
 
@@ -148,7 +189,7 @@ def _cohort(
 ) -> dict:
     rows = outcomes[selected].dropna()
     control = outcomes[peers].dropna().groupby("date")[["net", "loss_5pct"]].mean()
-    paired = rows.join(control, on="date", rsuffix="_control", how="inner")
+    paired = rows.join(control.add_suffix("_control"), on="date", how="inner")
     delta = paired[primary] - paired[f"{primary}_control"]
     by_month = delta.groupby(paired["date"].dt.to_period("M")).mean()
     return {

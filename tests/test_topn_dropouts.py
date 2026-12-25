@@ -9,6 +9,7 @@ from predixlab_signals.backtest import (
     run_topn_dropouts,
     topn_performance,
 )
+from predixlab_signals.backtest.topn_dropouts import _scaled_history_score
 
 
 def _panel(periods: int = 40) -> pd.DataFrame:
@@ -159,6 +160,58 @@ def test_portfolio_start_preserves_risk_history_but_not_holdings():
     ]
     assert pd.notna(first_daily["target_volatility"])
     assert (first_selection["status"] == "bought").all()
+
+
+def test_next_close_shock_cannot_change_exposure_until_it_settles():
+    panel = _panel(periods=70)
+    start = pd.Timestamp("2024-04-01")
+    config = TopNDropoutsConfig(
+        top_n=2, cost_bps=0, volatility_lookback=60, volatility_targets=(0.15,)
+    )
+    baseline = run_topn_dropouts(panel, config, portfolio_start=start)
+    panel.loc[panel["date"] == "2024-04-02", "close"] *= 1.20
+    result = run_topn_dropouts(panel, config, portfolio_start=start)
+
+    first = result.daily.iloc[0]
+    assert first["signal_date"] == start
+    assert first.name == pd.Timestamp("2024-04-03")
+    assert first["exposure_scale"] == baseline.daily.iloc[0]["exposure_scale"]
+    assert first["exposure_scale"] == 1.0
+    assert first["ret"] == pytest.approx(1.0055 / 1.20 - 1.0)
+    assert result.daily.iloc[1]["exposure_scale"] < 1.0
+    assert result.daily.index.max() == panel["date"].max()
+    pending = result.selections[result.selections["return_date"].isna()]
+    assert pending["signal_date"].nunique() == 2
+    assert pending["stock_return"].isna().all()
+
+
+def test_monthly_target_requires_a_full_settled_lookback_on_the_first_signal():
+    panel = _panel(periods=90)
+    # April 1 has 60 preceding signals but only 59 completed returns.
+    panel = panel[panel["date"] >= "2024-01-08"]
+    result = run_topn_dropouts(
+        panel,
+        TopNDropoutsConfig(
+            top_n=2, volatility_lookback=60, volatility_targets=(0.15,)
+        ),
+        portfolio_start="2024-04-01",
+    )
+    targets = result.daily.set_index("signal_date")["target_volatility"]
+    assert targets.loc["2024-04"].isna().all()
+    assert targets.loc["2024-05-01"] == pytest.approx(0.15)
+
+
+def test_history_score_uses_the_same_next_close_lag_as_portfolio_exposure():
+    returns = pd.Series([0.0] * 57 + [0.10, 0.02, 0.03])
+    # The first shock is known only for the last exposure, not the penultimate one.
+    scale = 0.15 / (np.std([0.0, 0.10], ddof=1) * np.sqrt(252))
+    expected = returns.copy()
+    expected.iloc[-1] = scale * 0.03 - (1.0 - scale) * 0.001
+    sharpe = expected.mean() / expected.std() * np.sqrt(252)
+    total = (1.0 + expected).prod() - 1.0
+    assert _scaled_history_score(returns, 0.15, 0.001, 2) == pytest.approx(
+        sharpe + 0.5 * total
+    )
 
 
 def test_adaptive_volatility_reduces_exposure_after_high_volatility():

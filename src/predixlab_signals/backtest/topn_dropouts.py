@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 TRADING_DAYS = 252
+RETURN_LAG = 2  # Signal at T, enter at T+1 close, settle at T+2 close.
 
 
 @dataclass(frozen=True)
@@ -84,14 +85,13 @@ class TopNDropoutsResult:
 
 def _prepare_panel(predictions: pd.DataFrame) -> pd.DataFrame:
     frame = predictions.sort_values(["symbol", "date"], kind="stable").copy()
-    calendar = pd.DatetimeIndex(
-        pd.to_datetime(frame["date"]).drop_duplicates().sort_values()
-    )
+    frame["date"] = pd.to_datetime(frame["date"])
+    calendar = pd.DatetimeIndex(frame["date"].drop_duplicates().sort_values())
     frame["entry_date"] = frame["date"].map(
         pd.Series(calendar, index=calendar).shift(-1)
     )
     frame["return_date"] = frame["date"].map(
-        pd.Series(calendar, index=calendar).shift(-2)
+        pd.Series(calendar, index=calendar).shift(-RETURN_LAG)
     )
     close_lookup = frame.set_index(["symbol", "date"])["close"]
     entry_keys = pd.MultiIndex.from_arrays(
@@ -132,7 +132,9 @@ def _scaled_history_score(
     cost: float,
     window: int,
 ) -> float:
-    realized = returns.rolling(window).std().shift(1) * np.sqrt(TRADING_DAYS)
+    realized = (
+        returns.rolling(window).std().shift(RETURN_LAG) * np.sqrt(TRADING_DAYS)
+    )
     exposure = (target_volatility / realized).clip(upper=1.0).fillna(1.0)
     scaled = (
         exposure * returns
@@ -231,6 +233,7 @@ def run_topn_dropouts(
     reversal_count = 0
     reentry_grace = 0
     shadow_returns: list[float] = []
+    pending_returns: dict[pd.Timestamp, float] = {}
     current_month: tuple[int, int] | None = None
     target_volatility: float | None = None
     prior_exposure = 1.0
@@ -238,6 +241,10 @@ def run_topn_dropouts(
     portfolio_reset = start_date is None
 
     for signal_date, raw in frame.groupby("date", sort=True):
+        # Risk history spans the warm-up and portfolio reset, but not future closes.
+        if signal_date in pending_returns:
+            shadow_returns.append(pending_returns.pop(signal_date))
+
         trend_entry = (
             float(raw["mkt_ret_20"].iloc[0])
             <= config.bear_entry_market_return20
@@ -358,12 +365,7 @@ def run_topn_dropouts(
         ][: max(target_positions - len(kept), 0)]
         holdings = kept + bought
 
-        by_symbol = raw.set_index("symbol")
-        returns = by_symbol.reindex(holdings)["strategy_return"].fillna(0.0)
-        gross_return = float(returns.sum() / config.top_n)
-        turnover = (len(sold) + len(bought)) / float(config.top_n)
-        shadow_return = gross_return - turnover * cost
-        month = (pd.Timestamp(signal_date).year, pd.Timestamp(signal_date).month)
+        month = (signal_date.year, signal_date.month)
         if month != current_month:
             current_month = month
             target_volatility = _select_target_volatility(
@@ -391,12 +393,18 @@ def run_topn_dropouts(
         exposure_change_cost = abs(exposure - prior_exposure) * cost
         if prior_positions == 0 and len(holdings) > 0:
             exposure_change_cost = 0.0
+        by_symbol = raw.set_index("symbol")
+        returns = by_symbol.reindex(holdings)["strategy_return"]
+        gross_return = float(returns.fillna(0.0).sum() / config.top_n)
+        turnover = (len(sold) + len(bought)) / float(config.top_n)
+        shadow_return = gross_return - turnover * cost
         portfolio_return = exposure * shadow_return - exposure_change_cost
         prior_exposure = exposure
         prior_positions = len(holdings)
-        shadow_returns.append(shadow_return)
         return_date = raw["return_date"].iloc[0]
         entry_date = raw["entry_date"].iloc[0]
+        if pd.notna(return_date):
+            pending_returns[return_date] = shadow_return
         if portfolio_active and pd.notna(return_date):
             daily_rows.append(
                 {
@@ -432,7 +440,7 @@ def run_topn_dropouts(
                     "rank": rank,
                     "score": float(score.loc[symbol]),
                     "status": "bought" if symbol in bought else "held",
-                    "stock_return": float(returns.get(symbol, 0.0)),
+                    "stock_return": float(returns.loc[symbol]),
                     "execution_price": "next_close",
                 }
             )

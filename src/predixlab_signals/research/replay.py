@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -99,8 +99,12 @@ def replay(root: Path) -> None:
         raise ValueError("Research artifacts must be outside the source data tree")
     calendar = read_calendar(root / "calendar/us.txt")
     calendar = calendar[calendar <= END]
-    if (calendar.empty or calendar[-1] != pd.Timestamp(END)
-            or not calendar.is_unique or not calendar.is_monotonic_increasing):
+    if (
+        calendar.empty
+        or calendar[-1] != pd.Timestamp(END)
+        or not calendar.is_unique
+        or not calendar.is_monotonic_increasing
+    ):
         raise ValueError(f"Expected a unique, ordered US calendar through {END}")
     membership = read_membership(root / "instruments/us.txt")
     raw = load_panel(data_root=root, end=END, min_history=1)

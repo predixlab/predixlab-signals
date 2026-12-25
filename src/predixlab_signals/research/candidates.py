@@ -8,12 +8,13 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from predixlab_signals.research.replay import KEY, contiguous_runs
+from predixlab_signals.research.replay import HORIZON, KEY, contiguous_runs
 from predixlab_signals.signals.models.pivot import BASE_BREAKOUT, BUY_TURN, SELL_TURN, TREND_BUY
 
 STRESS_RESISTANCE = "STRESS_RESISTANCE"
 GAP_ACCEPTANCE = "GAP_ACCEPTANCE"
 BREAK_FAILURE = "BREAK_FAILURE"
+RANGE_HISTORY = 120
 
 
 def price_context(panel: pd.DataFrame) -> pd.DataFrame:
@@ -48,6 +49,20 @@ def price_context(panel: pd.DataFrame) -> pd.DataFrame:
     return f
 
 
+def _after_quiet(raw: pd.Series, run: pd.Series, days: int) -> pd.Series:
+    prior = raw.groupby(run).transform(lambda s: s.shift().rolling(days).sum())
+    return raw.eq(1) & prior.eq(0)
+
+
+def range_surge(level: pd.Series, run: pd.Series) -> pd.Series:
+    """First alert after ten quiet sessions, independently for forecast and ATR."""
+    threshold = level.groupby(run).transform(
+        lambda s: s.shift().rolling(RANGE_HISTORY).quantile(0.90)
+    )
+    raw = level.gt(threshold).astype(float).where(level.notna() & threshold.notna())
+    return _after_quiet(raw, run, HORIZON)
+
+
 def event_setups(
     f: pd.DataFrame, published: pd.Series
 ) -> dict[str, tuple[pd.Series, pd.Series]]:
@@ -75,8 +90,7 @@ def event_setups(
         setups[event] = (fired, simple & ~fired)
     for event, (simple, extra) in candidates.items():
         raw = simple & extra
-        clear = raw.groupby(f["run"]).transform(lambda s: s.shift().rolling(5).sum()).eq(0)
-        setups[event] = (raw & clear, simple & ~raw)
+        setups[event] = (_after_quiet(raw, f["run"], 5), simple & ~raw)
     return setups
 
 

@@ -12,9 +12,11 @@ from sklearn.metrics import roc_auc_score
 
 from predixlab_signals.research.candidates import (
     BREAK_FAILURE,
+    RANGE_HISTORY,
     confirmation_candidates,
     event_setups,
     price_context,
+    range_surge,
     turn_features,
 )
 from predixlab_signals.research.replay import CHECK_FOLDS, FIT_FOLDS, HORIZON, KEY, STUDY_DIR
@@ -42,9 +44,9 @@ def _mean(values: pd.Series) -> float | None:
     return float(values.mean()) if values.notna().any() else None
 
 
-def _near(mask: pd.Series, runs: pd.Series) -> pd.Series:
+def _near(mask: pd.Series, runs: pd.Series, tolerance: int = TOLERANCE) -> pd.Series:
     return mask.groupby(runs).transform(
-        lambda s: s.rolling(2 * TOLERANCE + 1, center=True, min_periods=1).max()
+        lambda s: s.rolling(2 * tolerance + 1, center=True, min_periods=1).max()
     ).astype(bool)
 
 
@@ -102,7 +104,9 @@ def paired_sensitivity(
     sampled = pd.DataFrame(blocks.to_numpy()[draws].sum(axis=1), columns=blocks.columns)
     valid = sampled[["baseline", "reselect", "extreme"]].gt(0).all(axis=1)
     sample = sampled[valid]
-    precision = sample["reselect_hits"] / sample["reselect"] - sample["baseline_hits"] / sample["baseline"]
+    precision = (
+        sample["reselect_hits"] / sample["reselect"] - sample["baseline_hits"] / sample["baseline"]
+    )
     recall = (sample["reselect_covered"] - sample["baseline_covered"]) / sample["extreme"]
     return {
         "newly_covered": len(covered["reselect"].difference(covered["baseline"])),
@@ -227,6 +231,87 @@ def study_setups(panel: pd.DataFrame, f: pd.DataFrame, outcomes: pd.DataFrame) -
     return results
 
 
+def range_outcomes(f: pd.DataFrame, fold: pd.Series) -> pd.DataFrame:
+    """Forward high-low range, compared with completed ranges observable at the close."""
+    bars = f.groupby("run")
+    high = bars["high"].transform(lambda s: s.rolling(HORIZON).max())
+    low = bars["low"].transform(lambda s: s.rolling(HORIZON).min())
+    recent = (high - low) / bars["close"].shift(HORIZON)
+    typical = recent.groupby(f["run"]).transform(lambda s: s.rolling(RANGE_HISTORY).median())
+    future = (high - low).groupby([f["run"], fold]).shift(-HORIZON) / f["close"]
+    absolute = future.ge(0.10)
+    return pd.DataFrame({
+        "typical": typical,
+        "big": absolute.astype(float).where(future.notna()),
+        "hit": (absolute & future.ge(1.5 * typical)).astype(float).where(future.notna() & typical.notna()),
+    })
+
+
+def pair_range_alerts(alerts: pd.DataFrame) -> pd.DataFrame:
+    """Pair exclusive alerts on decision-day ATR before consulting outcomes."""
+    exclusive = alerts[alerts["model"] != alerts["atr"]].sort_values(["date", "atr_pct", "symbol"])
+    pairs = []
+    for _, day in exclusive.groupby("date", sort=False):
+        model = list(day.loc[day["model"], "atr_pct"].items())
+        atr = list(day.loc[day["atr"], "atr_pct"].items())
+        i = j = 0
+        while i < len(model) and j < len(atr):
+            left, a = model[i]
+            right, b = atr[j]
+            if max(a, b) <= 1.10 * min(a, b):
+                pairs.append((left, right))
+                i += 1
+                j += 1
+            elif a < b:
+                i += 1
+            else:
+                j += 1
+    return pd.DataFrame(pairs, columns=["model", "atr"], dtype=int)
+
+
+def _range_stats(rows: pd.DataFrame) -> dict:
+    return {
+        "n": len(rows), "days": int(rows["date"].nunique()),
+        "hits": int(rows["hit"].sum()), "precision": _mean(rows["hit"]),
+        "absolute_rate": _mean(rows["big"]), "mean_atr": _mean(rows["atr_pct"]),
+        "mean_typical_range": _mean(rows["typical"]),
+    }
+
+
+def study_ranges(panel: pd.DataFrame, f: pd.DataFrame) -> dict:
+    alerts = panel[KEY + ["atr_pct"]].copy()
+    alerts["model"] = range_surge(panel["exp_amplitude_pct"], f["run"])
+    alerts["atr"] = range_surge(panel["atr_pct"], f["run"])
+    pairs = pair_range_alerts(alerts)
+    observed = alerts.join(range_outcomes(f, panel["fold"]))
+    ready = f.groupby("run").cumcount().ge(RANGE_HISTORY + HORIZON)
+    pivot = panel["event"].ne(NO_TURN)
+    near_pivot = _near(pivot, f["run"])
+    near = {k: _near(alerts[k], f["run"], HORIZON - 1) for k in ("model", "atr")}
+    results = {}
+    for fold in CHECK_FOLDS:
+        eligible = ready & panel["fold"].eq(fold)
+        complete = eligible & observed["hit"].notna()
+        paired = pairs[
+            pairs["model"].isin(observed.index[complete])
+            & pairs["atr"].isin(observed.index[complete])
+        ]
+        result = {"universe": _range_stats(observed[complete])}
+        for name, other in (("model", "atr"), ("atr", "model")):
+            fired = alerts[name] & complete
+            result[name] = {
+                "fired": int((alerts[name] & eligible).sum()),
+                **_range_stats(observed[fired]),
+                "same_day_other": int((fired & alerts[other]).sum()),
+                "same_day_pivot": int((fired & pivot).sum()),
+                "outside_pivot_window": int((fired & ~near_pivot).sum()),
+                "non_overlapping": _range_stats(observed[fired & ~near[other]]),
+                "paired": _range_stats(observed.loc[paired[name]]),
+            }
+        results[fold] = result
+    return results
+
+
 def _score_diagnostics(panel: pd.DataFrame, eligible: pd.Series) -> dict:
     results = {}
     for target, probability in (
@@ -280,6 +365,7 @@ def study(original: Path | None = None) -> dict:
         BUY_TURN: study_turns(panel, f, BUY_TURN, BOTTOM_TURN),
         SELL_TURN: study_turns(panel, f, SELL_TURN, TOP_TURN),
         "setups": study_setups(panel, f, outcomes),
+        "range_surge_exploratory": study_ranges(panel, f),
     }
 
 

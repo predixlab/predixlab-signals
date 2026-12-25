@@ -89,6 +89,13 @@ existing event on the same bar.
 
 Restricted delayed-confirmation and regional-candidate paths handle reversal evidence after a model peak. They still require causal history, price confirmation, and existing event priority; they cannot revise determined historical events.
 
+Cooldown for supplementary events looks backward only. A later primary event
+can still fire inside that gap, as in daily use; it cannot erase the earlier
+pick. Setup extensions use cross-sectional support until the first qualifying
+own-history rank on that side, without revising earlier bars. Re-extract older
+walk-forward panels before comparing candidates; legacy full-panel replay
+could suppress additions based on future events or future rank availability.
+
 Buy candidates formed while the 50-day trend is non-rising, or after a sharp
 20-session decline that the slower average has not yet reflected, must pass
 bottom confirmation. Reference bottoms can also become actionable after a

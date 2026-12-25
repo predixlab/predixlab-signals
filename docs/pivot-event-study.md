@@ -5,6 +5,53 @@ promotion or a new public event vocabulary. Compare **events** from uncapped
 `select_picks`, not daily state buckets or an AlphaRank portfolio. A quiet day
 is valid. Keep inputs, per-name results and models private.
 
+## Reproduce
+
+Use the [US input tree](data-contract.md) with enough history for all six
+folds. Set `PREDIXLAB_TRAINING_DATA` to its read-only root. From the repository
+root, with Python 3.12, uv and OpenMP:
+
+```bash
+uv sync --frozen --extra dev --extra job --python 3.12
+export PIVOT_ARTIFACTS="$PWD/artifacts"
+uv run --no-sync python -m predixlab_signals.research.replay --data-root "$PREDIXLAB_TRAINING_DATA"
+uv run --no-sync python -m predixlab_signals.research.study
+uv run --no-sync pytest -q tests/test_event_study.py tests/test_picks.py tests/test_turning_points.py
+```
+
+`artifacts/us/pivot_study/` contains the private `oos.parquet`, run metadata
+in `replay.json`, and aggregate `results.json`. The second command after
+`export` reuses the panel. Neither command loads a model, changes production
+thresholds, registers an event or publishes anything. The optional detectors
+are in [candidates.py](../src/predixlab_signals/research/candidates.py);
+[study.py](../src/predixlab_signals/research/study.py) owns the outcome
+windows and comparisons. Rates and differences in JSON are fractions.
+
+For a separate audit against the trusted, pre-fix main revision, use the
+**same** panel. Extract only the original source to a fresh scratch directory;
+do not switch branches, install packages from it or use a historical model:
+
+```bash
+mkdir -p artifacts/us/pivot_study/original
+git archive f76075f56b7e0c35a25d85fa14c3065c39830e81 src/predixlab_signals |
+  tar -xf - -C artifacts/us/pivot_study/original
+PYTHONPATH=artifacts/us/pivot_study/original/src uv run --no-sync python - <<'PY'
+from pathlib import Path
+import pandas as pd
+from predixlab_signals.signals import picks
+
+p = Path("artifacts/us/pivot_study")
+assert Path(picks.__file__).resolve().is_relative_to((p / "original").resolve())
+events = picks.select_picks(pd.read_parquet(p / "oos.parquet"))
+events[["symbol", "date", "event"]].to_parquet(p / "original.parquet", index=False)
+PY
+uv run --no-sync python -m predixlab_signals.research.study --original artifacts/us/pivot_study/original.parquet
+```
+
+`original_to_causal` counts changed keys before censoring. `original` in the
+turn tables is evaluated on exactly the same support as `baseline` and is
+never used in fitting, alert generation or peer selection.
+
 ## Locked replay
 
 - US, H=10, through 2026-11-27. Use the supplied calendar, historical member
@@ -28,6 +75,22 @@ is valid. Keep inputs, per-name results and models private.
   failures. Measure the old full-panel replay separately, on identical
   scores; eliminating future vetoes is **not** a candidate gain.
 
+The event input is limited to current bars, states, scores and causal ATR
+scale. Like backfill, this keeps full OOS gate history. Daily scoring instead
+rescores a trailing panel (default 250 sessions) with one installed model and
+reconstructs ATR from those bars. Prefix invariance does not imply invariance
+to moving the **start** of the panel. To check this distinction, compare
+`select_picks` on each prefix ending at the middle session of folds 4-6
+(zero-based `len(dates) // 2`) against the full output through that date,
+then compare only the last date with its trailing 250 sessions excluding
+`atr_pct_label`. The latter is a sensitivity check, not live picks.
+
+`evaluate` measures persistent actions against pivots, and its probability
+report uses the absolute barrier. The default neutral `p_up` head actually
+targets beating the cross-sectional median. `audit.heads` shows both
+targets and the two bounded hold heads separately. Publication confidence
+is the within-day percentile of absolute score, not a probability of a hit.
+
 ## Turns
 
 Use the independent 3-ATR ZigZag on price history **through the cutoff**,
@@ -39,6 +102,7 @@ chronological first eligible one-to-one pairs by symbol, side and fold,
 within three exchange sessions either way. Count each real pivot once.
 Report precision together with unique recall, unmatched calls, duplicate
 proximity hits and signed/absolute latency. Positive latency is late.
+Confirmation probabilities target proximity, not the one-to-one assignment.
 
 Compare `BUY_TURN` and `SELL_TURN` separately. Show `BOTTOM_TURN` and
 `TOP_TURN` separately as non-actionable references. On the union of the
@@ -83,6 +147,19 @@ dates, tail risk and results without another Pivot event within three sessions
 spread in the last fold and at least one earlier check for further study.
 Overlapping horizons, correlated symbols, data revisions and missing exits
 limit inference. These are event outcomes, not executable portfolio returns.
+The peer mean is computed per date, then weighted by the number of matched
+events that day. Missing peer dates do not enter the difference; raw outcomes
+still include them. `novel` removes both signals and peers near any of the
+six published event types. Never use this future-dependent subset as a gate.
+
+For a separate trade-engine diagnostic, attach the uncapped `event` by
+`(symbol, date)` to the full replay as `turn_action` (otherwise `NONE`).
+Pass each check fold separately to `backtest.engine.run_backtest` with
+`BacktestConfig(entry_actions=("BUY_TURN",), exit_actions=("SELL_TURN",),
+action_column="turn_action")`. This is the 15-session setting before the
+portfolio slot cap; it checks stops on the entry bar, assumes an opposing
+close can be traded at that close and truncates timeouts at the fold end.
+Do not substitute its win rate for turn precision or fixed-window outcomes.
 
 ## Follow-up after the first comparison
 

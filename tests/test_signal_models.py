@@ -182,7 +182,7 @@ def test_daily_job_accepts_an_independent_model_runtime(
 
     run = run_daily(
         settings=Settings(require_trading_day=False, lookback_sessions=2),
-        end_date="2026-01-02",
+        clock=lambda: pd.Timestamp("2026-01-03", tz="UTC"),
         dry_run=True,
         paths=Paths(
             collector_data=tmp_path,
@@ -199,4 +199,5 @@ def test_daily_job_accepts_an_independent_model_runtime(
     assert run.picks is not None
     assert run.picks["signal_model"].tolist() == ["example"]
     assert run.artifact is not None and run.artifact.endswith("us_example.csv")
+    assert "pivot_high_memory_shadow" not in pd.read_csv(run.artifact)
     assert run.picks_file is not None and run.picks_file.endswith("us_example.csv")

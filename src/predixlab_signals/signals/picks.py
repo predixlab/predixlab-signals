@@ -15,11 +15,10 @@ picks is a real answer, and the honest one.
 Published events answer three different questions:
 
 ``BUY_TURN`` / ``SELL_TURN``
-    A confirmed reversal — price sat in the extreme of its range, the model was
-    convinced, and a reversal bar triggered. This is "has it turned".
+    A confirmed reversal. A daily buy can also come from independent price
+    confirmation without changing the underlying model state or score.
 ``BOTTOM_TURN`` / ``TOP_TURN``
-    Informational reversals that remain inside a strong directional trend and
-    did not clear the corresponding confirmation filter.
+    Informational reversal detections, not directional confirmations.
 ``TREND_BUY``
     A trend-confirmation entry: a new 60-day high with sustained model
     conviction behind it. This is "is this advance worth joining", a different
@@ -31,9 +30,8 @@ Published events answer three different questions:
     model state. It joins the first move out of a base rather than requiring
     the established advance that ``TREND_BUY`` does.
 
-Ordering within a session is by conviction, but that is *presentation* only. It
-gates nothing: the rules already ran, and a day that produces thirty events
-produces thirty picks.
+Ordering within a session is by conviction, with supplemental events
+last so that neither the display order nor a cap displaces an original pick.
 """
 
 from __future__ import annotations
@@ -47,9 +45,13 @@ from predixlab_signals.signals.models.pivot import (
     SELL_TURN,
     TOP_TURN,
     TREND_BUY,
+    PivotSupplements,
     TurningPointConfig,
 )
-from predixlab_signals.signals.models.pivot.adapter import PIVOT_SIGNAL_MODEL
+from predixlab_signals.signals.models.pivot.adapter import (
+    PIVOT_SIGNAL_MODEL,
+    pivot_with_supplements,
+)
 from predixlab_signals.signals.pipeline import (
     extract_model_events,
     resolve_signal_model,
@@ -102,21 +104,31 @@ def extract_events(
     config: TurningPointConfig | None = None,
     *,
     model: str | SignalModelSpec = PIVOT_SIGNAL_MODEL,
+    supplements: PivotSupplements | None = None,
 ) -> pd.DataFrame:
     """Run a model's signal pipeline and keep only the bars that fired.
 
     ``scored`` must be a *panel* — several sessions of history per symbol, not a
     single day when the selected model uses sequential rules.
     """
+    if supplements is not None:
+        if resolve_signal_model(model) is not PIVOT_SIGNAL_MODEL:
+            raise ValueError("Supplemental turns are only available for Pivot")
+        supplements.additions = supplements.followups = supplements.shadow_tops = None
+        model = pivot_with_supplements(supplements)
     return extract_model_events(scored, config, model=model)
 
 
-def rank_events(events: pd.DataFrame) -> pd.DataFrame:
-    """Order each session's events by conviction and number them.
+def rank_events(
+    events: pd.DataFrame,
+    *,
+    additions: pd.MultiIndex | None = None,
+    followups: pd.MultiIndex | None = None,
+) -> pd.DataFrame:
+    """Rank original events, gap fills and later confirmations in that order.
 
-    Presentation only. Unlike a cross-sectional cut this removes nothing: every
-    event that cleared the rules is published, and the rank only says which to
-    read first.
+    When ranking separately pass ``supplements.additions`` and ``supplements.followups``.
+    The published rows deliberately have no provenance column.
     """
     if events is None or events.empty:
         return events
@@ -127,11 +139,19 @@ def rank_events(events: pd.DataFrame) -> pd.DataFrame:
         if "score" in ranked
         else 0.0
     )
+    order = ["date", "direction", "_conviction"]
+    if additions is not None and not additions.empty:
+        keys = pd.MultiIndex.from_frame(ranked[["symbol", "date"]])
+        priority = keys.isin(additions).astype("int8")
+        if followups is not None and not followups.empty:
+            priority += keys.isin(followups)
+        ranked["_pivot_addition"] = priority
+        order.insert(2, "_pivot_addition")
     ranked = ranked.sort_values(
-        ["date", "direction", "_conviction"], ascending=[True, True, False], kind="stable"
+        order, ascending=[True] * (len(order) - 1) + [False], kind="stable"
     )
     ranked["rank"] = ranked.groupby(["date", "direction"], sort=False).cumcount() + 1
-    return ranked.drop(columns="_conviction").reset_index(drop=True)
+    return ranked.drop(columns=order[2:]).reset_index(drop=True)
 
 
 def select_picks(
@@ -140,6 +160,7 @@ def select_picks(
     max_per_side: int | None = None,
     *,
     model: str | SignalModelSpec = PIVOT_SIGNAL_MODEL,
+    supplements: PivotSupplements | None = None,
 ) -> pd.DataFrame:
     """Extract the events and rank them. This is the published pick list.
 
@@ -147,12 +168,19 @@ def select_picks(
     default. The rules already decide what fires; capping the result would
     silently drop real signals on the busiest days, which are exactly the days a
     regime is turning. Set it only to bound a UI.
+
+    Omit ``supplements`` for the historical baseline. The automatic daily job
+    opts into price-confirmed lows and a separate high-memory audit.
     """
-    events = extract_events(scored, config, model=model)
+    events = extract_events(scored, config, model=model, supplements=supplements)
     if events.empty:
         return events
 
-    picks = rank_events(events)
+    picks = rank_events(
+        events,
+        additions=supplements.additions if supplements else None,
+        followups=supplements.followups if supplements else None,
+    )
     if max_per_side is not None and max_per_side > 0:
         picks = picks[picks["rank"] <= max_per_side].reset_index(drop=True)
     return picks

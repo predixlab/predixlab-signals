@@ -37,6 +37,7 @@ from predixlab_signals.signals.models.pivot.events import (
     TOP_TURN,
     TREND_BUY,
 )
+from predixlab_signals.signals.models.pivot.supplements import PivotSupplements
 from predixlab_signals.signals.models.pivot.top_turns import (
     build_top_reference_candidates,
     build_top_triggers,
@@ -51,8 +52,12 @@ from predixlab_signals.signals.models.pivot.trend_breakouts import (
     _trend_entry,
 )
 
+
 def extract_turning_points(
-    preds: pd.DataFrame, config: TurningPointConfig | None = None
+    preds: pd.DataFrame,
+    config: TurningPointConfig | None = None,
+    *,
+    supplements: PivotSupplements | None = None,
 ) -> pd.DataFrame:
     """Add a ``turn_action`` column holding sparse turning-point events.
 
@@ -478,6 +483,9 @@ def extract_turning_points(
         block_turn = apply_bottom_volume_rebounds(group, block_turn, cfg)
         turn[block] = block_turn
 
+    # No confirmation, breakout or baseline cooldown may read the supplements.
+    if supplements is not None:
+        turn = supplements.apply(frame, turn, cfg)
     frame["turn_action"] = turn
     helpers = (
         "_p_pivot_low_q",

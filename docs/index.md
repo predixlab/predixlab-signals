@@ -51,6 +51,7 @@ A valid trading day can have no events. Zero picks are normal and do not mean th
 1. [Model training and promotion](model-training.md)
 2. [Evaluation, backtesting, and reports](evaluation-backtesting.md)
 3. [Scores, states, and events](signals-gates-picks.md)
+4. [Offline Pivot event study](pivot-event-study.md)
 
 ### Production and troubleshooting
 1. [Artifacts and output locations](artifacts-and-reports.md)

@@ -3682,7 +3682,7 @@ def test_reference_markers_do_not_replace_an_existing_actionable_turn():
     assert not (out["turn_action"] == BOTTOM_TURN).any()
 
 
-def test_region_candidate_yields_to_a_nearby_existing_event():
+def test_legacy_mode_reserves_space_for_a_future_existing_event():
     existing = np.full(12, NO_TURN, dtype=object)
     existing[8] = BUY_TURN
     candidates = np.zeros(12, dtype=bool)
@@ -3697,6 +3697,7 @@ def test_region_candidate_yields_to_a_nearby_existing_event():
         gap=5,
         rearm_atr=2.0,
         rearm_uses_path=True,
+        preserve_future_events=True,
     )
 
     assert not buy.any()

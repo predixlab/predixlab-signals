@@ -126,12 +126,12 @@ def _sequence_additions(
     rearm_uses_path: bool = False,
     rearm_max_bars: int | None = None,
     *,
-    preserve_future_events: bool = True,
+    preserve_future_events: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Add candidates while retaining finalized events.
 
-    The legacy mode reserves space on both sides of an existing event. Causal
-    additions must disable that lookahead: a future event cannot veto today.
+    A later event is retained but cannot veto an earlier addition. Reserving
+    space for future events is only for reproducing legacy research results.
     """
     kept_buy = np.zeros(buy.size, dtype=bool)
     kept_sell = np.zeros(sell.size, dtype=bool)
@@ -299,15 +299,14 @@ def _setup_alive(frame: pd.DataFrame, cfg: "TurningPointConfig") -> tuple[np.nda
             frame[column].to_numpy(dtype="float64") >= cfg.setup_decay_q, nan=0.0
         ).astype(bool)
 
-    # Prefer the self-relative rank; fall back to the cross-sectional one for
-    # panels where the self gate is disabled.
-    buy = _alive("_p_pivot_low_s")
-    if not buy.any():
-        buy = _alive("_p_pivot_low_q")
-    sell = _alive("_p_pivot_high_s")
-    if not sell.any():
-        sell = _alive("_p_pivot_high_q")
-    return buy, sell
+    def _supported(side: str) -> np.ndarray:
+        own = _alive(f"_p_pivot_{side}_s")
+        # Use the same fallback as a panel ending on this bar, not the first
+        # qualifying own-history reading anywhere in the completed series.
+        fallback = ~np.logical_or.accumulate(own)
+        return own | (fallback & _alive(f"_p_pivot_{side}_q"))
+
+    return _supported("low"), _supported("high")
 
 
 def _range_position(

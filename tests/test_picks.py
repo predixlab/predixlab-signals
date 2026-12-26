@@ -206,6 +206,40 @@ class TestVolumeBottomFilter:
 # a pick is an event
 # ---------------------------------------------------------------------------
 class TestExtractEvents:
+    def test_reference_buy_survives_a_later_baseline_sell(self):
+        close = np.r_[np.full(72, 100.0), 94, 93, 91, 97, 99, 102, 103, 101]
+        panel = _panel(1, len(close)).assign(
+            open=close, close=close, price=close, high=close + 0.5, low=close - 0.5,
+            action="HOLD", p_pivot_low=0.1, p_pivot_high=0.1,
+        )
+        panel.loc[75, "p_pivot_low"] = 0.2
+        full = select_picks(panel)
+        for end in range(76, len(panel) + 1):
+            as_of = select_picks(panel.iloc[:end])
+            expected = [BUY_TURN] if end < len(panel) else [BUY_TURN, SELL_TURN]
+            assert as_of["event"].tolist() == expected
+            observed = full[full["date"] <= panel.loc[end - 1, "date"]]
+            pd.testing.assert_frame_equal(observed, as_of)
+
+    def test_first_own_rank_hit_does_not_rewrite_a_warmup_trigger(self):
+        close = np.r_[np.full(42, 110.0), 90, np.full(5, 91.0), np.full(13, 92.0)]
+        stock = _panel(1, len(close)).assign(
+            open=close, close=close, price=close, low=close - 1, high=close + 0.5,
+            action="HOLD", p_pivot_low=0.1, p_pivot_high=0.1,
+        )
+        stock.loc[42, ["high", "p_pivot_low"]] = [91.5, 0.4]
+        stock.loc[60, "p_pivot_low"] = 0.9
+        panel = pd.concat([
+            stock,
+            stock.assign(symbol="BBB", p_pivot_low=0.05, p_pivot_high=0.3),
+            stock.assign(symbol="CCC", p_pivot_low=0.15, p_pivot_high=0.3),
+        ], ignore_index=True)
+        date = stock.loc[48, "date"]
+        prefix = select_picks(panel[panel["date"] <= date])
+        assert prefix.loc[prefix["symbol"] == "SYM00", "event"].tolist() == [BOTTOM_TURN]
+        full = select_picks(panel)
+        pd.testing.assert_frame_equal(full[full["date"] <= date], prefix)
+
     def test_events_are_sparse(self):
         """The whole point: far fewer picks than bar-days."""
         panel = _panel()

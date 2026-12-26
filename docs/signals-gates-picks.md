@@ -18,6 +18,7 @@ bottom_turns.py       BOTTOM_TURN detection and BUY_TURN confirmation
 top_turns.py          TOP_TURN detection and SELL_TURN confirmation
 trend_breakouts.py    independent TREND_BUY generation
 base_breakouts.py     independent BASE_BREAKOUT generation
+supplements.py        opt-in local-low confirmation and delayed-high monitoring
 common.py             shared causal sequencing/range helpers
 extractor.py          orchestration and conflict resolution
 adapter.py            SignalModelSpec and pivot-owned filter chain
@@ -39,13 +40,13 @@ The model produces a continuous `score` for each eligible symbol and trading day
 | `SELL` | Bearish |
 | `STRONG_SELL` | Strongly bearish |
 
-States reflect the current cross-sectional direction and amplitude assessment; they are not recommendations to buy, hold, or sell and are not investment advice. Events are sparser because they require return-weighted Pivot strength, price location, reversal confirmation, cross-sectional and own-history gates, and duplicate suppression.
+States reflect the current cross-sectional direction and amplitude assessment; they are not recommendations to buy, hold, or sell and are not investment advice. Events require separate evidence and duplicate suppression. Local-low confirmation uses price action independently of the directional state.
 
 | `event` | `direction` | `kind` | User meaning |
 | --- | --- | --- | --- |
 | `BUY_TURN` | `long` | `reversal` | Confirmed reversal after a low setup |
 | `SELL_TURN` | `short` | `reversal` | Confirmed reversal after a high setup |
-| `BOTTOM_TURN` | `long` | `detection` | Low reversal detected but directional-confirmation protection did not pass |
+| `BOTTOM_TURN` | `long` | `detection` | Low reversal reference, not a confirmed buy |
 | `TOP_TURN` | `short` | `detection` | High reversal detected but directional-confirmation protection did not pass |
 | `TREND_BUY` | `long` | `trend` | Breakout with persistent bullish state; not a bottom reversal |
 | `BASE_BREAKOUT` | `long` | `trend` | Volume-backed breakout from compressed volatility |
@@ -77,7 +78,8 @@ For each symbol and date, the implementation:
 4. pairs setup and price-reversal triggers within a bounded window;
 5. removes records satisfying conflicting long and short paths;
 6. suppresses duplicates by cooldown and ATR displacement;
-7. independently detects qualified trend and base breakouts.
+7. independently detects qualified trend and base breakouts;
+8. after all original rules, including volume confirmation, optionally confirms local-low rebounds.
 
 `BASE_BREAKOUT` requires the current high to exceed the prior 20-session high
 and the close to finish in the top 35% of the trigger bar. The previous
@@ -235,6 +237,30 @@ lower-wick or doji confirmation. These are limited historical signal outcomes,
 not executable portfolio returns; the known AAPL example is not independent
 validation evidence.
 
+## Daily-only price confirmation
+
+Only automatic `daily` runs enable these rules. `daily --end-date`, historical
+backfills and reports retain the original rules. Both setups use ATR from the
+session before the extreme and expire after three sessions. A gap, tie or new
+extreme cancels the setup. The first qualifying close requires 60 consecutive
+scored sessions.
+
+**Local low:** a strict five-session low must be at least 3 ATR below the
+highest high of the prior ten sessions. Confirm only on a subsequent close
+above the previous high, in the upper 35% of a non-flat bar and at least
+2 ATR above the low. Issue one `BUY_TURN` on that close, filling an empty
+bar or replacing a same-day `BOTTOM_TURN` without changing `action` or
+`score`. Earlier references stay on their original dates. Only references
+to this still-active low are exempt from this confirmation's cooldown and
+ATR reset. Other events retain priority.
+
+**High monitoring:** remember a strict five-session high in the upper 35%
+of the 20-session range and above the bottom quarter of the 60-session range
+before model conviction. Require subsequent high-side conviction, a close
+below the previous low, a drop of at least 1 ATR and the usual trigger zone
+or wide-bar waiver. `pivot_high_memory_shadow` appears only in the daily
+predictions CSV; it neither publishes an event nor blocks a buy.
+
 ## Gates
 
 - **Expected Pivot strength:** hold probability multiplied by positive expected directional return.
@@ -248,7 +274,10 @@ All extended statistics must use the event date or earlier. Appending future pan
 
 ## Published events and ranking
 
-`select_picks()` retains every triggered event and ranks it by `abs(score)` per date and direction. `rank` controls display order only, not event eligibility.
+`select_picks()` ranks original events first (including same-day upgrades),
+then ordinary gap fills, then confirmations of earlier references. Each
+group sorts by descending `abs(score)` per date and direction. An explicit
+cap can admit the next group only in remaining slots.
 
 `PIVOT_MAX_PER_SIDE` is a consumer-side safety cap:
 

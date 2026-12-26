@@ -37,6 +37,7 @@ import pandas as pd
 from predixlab_signals import __version__
 from predixlab_signals.config import PATHS, Paths
 from predixlab_signals.data import build_inference_dataset
+from predixlab_signals.data.csv_data import read_calendar
 from predixlab_signals.data.dataset import DEFAULT_INFERENCE_HISTORY
 from predixlab_signals.data_quality import DataQualityError
 from predixlab_signals.model import (
@@ -69,6 +70,7 @@ from predixlab_signals.signals.models.pivot import (
     SELL_TURN,
     TOP_TURN,
     TREND_BUY,
+    PivotSupplements,
 )
 
 STATUS_SUCCESS = "success"
@@ -405,6 +407,8 @@ def write_artifact(
     target: str,
     paths: Paths = PATHS,
     signal_model: str = "pivot",
+    *,
+    shadow_tops: pd.MultiIndex | None = None,
 ) -> Path:
     """Persist the day's scored cross-section for audit.
 
@@ -421,6 +425,9 @@ def write_artifact(
     out_dir = paths.daily_predictions_dir(market, target)
     out_dir.mkdir(parents=True, exist_ok=True)
     day = scored[scored["date"] == pd.Timestamp(target)]
+    if shadow_tops is not None:
+        keys = pd.MultiIndex.from_frame(day[["symbol", "date"]])
+        day = day.assign(pivot_high_memory_shadow=keys.isin(shadow_tops))
     path = out_dir / f"{market.lower()}_{signal_model}.csv"
     day.to_csv(path, index=False)
     return path
@@ -529,7 +536,8 @@ def run_daily(
     collections the dashboard reads.
 
     ``end_date`` pins the required trading session and bypasses the automatic
-    yesterday check. Neither mode may fall back to an older date in the data.
+    yesterday check and daily-only supplements. Neither mode may fall back to
+    an older date in the data.
     """
     settings = settings or load_settings()
     notifier = notifier or send_email_notification
@@ -627,10 +635,17 @@ def run_daily(
         if scored.empty:
             raise RuntimeError(f"Nothing scored for {target}")
 
+        # Only the automatic run opts in. Date-pinned replays keep the original rules.
+        supplements = None
+        if signal_spec is PIVOT_SIGNAL_MODEL and end_date is None:
+            supplements = PivotSupplements(
+                calendar=read_calendar(paths.calendar_path(settings.market)),
+            )
         events = select_picks(
             scored,
             max_per_side=settings.max_per_side or None,
             model=signal_spec,
+            supplements=supplements,
         )
         today = events[events["date"] == pd.Timestamp(target)] if not events.empty else events
 
@@ -643,6 +658,7 @@ def run_daily(
                 target,
                 paths,
                 signal_model=signal_spec.name,
+                shadow_tops=supplements.shadow_tops if supplements else None,
             )
         )
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from functools import partial
+
 from predixlab_signals.signals.models.pivot.events import (
     BASE_BREAKOUT,
     BOTTOM_TURN,
@@ -14,6 +17,7 @@ from predixlab_signals.signals.models.pivot.events import (
 from predixlab_signals.signals.models.pivot.extractor import extract_turning_points
 from predixlab_signals.signals.models.pivot.filters import PivotEventFilter
 from predixlab_signals.signals.models.pivot.publishing import enrich_pivot_events
+from predixlab_signals.signals.models.pivot.supplements import PivotSupplements
 from predixlab_signals.signals.specs import EventDefinition, SignalModelSpec
 
 PIVOT_SIGNAL_MODEL = SignalModelSpec(
@@ -55,3 +59,11 @@ PIVOT_SIGNAL_MODEL = SignalModelSpec(
     event_aliases=("pivot_event",),
     event_enricher=enrich_pivot_events,
 )
+
+
+def pivot_with_supplements(supplements: PivotSupplements) -> SignalModelSpec:
+    """Bind one run without changing the registered model used for historical picks."""
+    return replace(
+        PIVOT_SIGNAL_MODEL,
+        extractor=partial(extract_turning_points, supplements=supplements),
+    )

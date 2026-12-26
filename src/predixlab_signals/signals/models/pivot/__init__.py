@@ -13,6 +13,7 @@ from predixlab_signals.signals.models.pivot.events import (
 )
 from predixlab_signals.signals.models.pivot.extractor import extract_turning_points
 from predixlab_signals.signals.models.pivot.summary import summarise
+from predixlab_signals.signals.models.pivot.supplements import PivotSupplements
 
 __all__ = [
     "BASE_BREAKOUT",
@@ -20,6 +21,7 @@ __all__ = [
     "BUY_TURN",
     "NO_TURN",
     "PIVOT_EVENTS",
+    "PivotSupplements",
     "SELL_TURN",
     "TOP_TURN",
     "TREND_BUY",
